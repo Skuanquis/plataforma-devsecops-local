@@ -65,7 +65,7 @@ docker compose ps
 
 1. **Infraestructura**: `docker compose ps` muestra las apps, el balanceador, PostgreSQL, Vault y las consolas
    como `healthy`; los exporters, Filebeat y Jaeger quedan `Up` (sus imágenes no incluyen shell para un
-   healthcheck y Prometheus vigila su estado), y `vault-init` y `kibana-init` terminan con código 0.
+   healthcheck; los exporters y Jaeger aparecen como objetivos en Prometheus), y `vault-init` y `kibana-init` terminan con código 0.
 2. **Balanceo**: `curl -i http://localhost:8080/api/v1/info` varias veces; la cabecera `X-Instancia` cambia
    entre `app1`, `app2` y `app3`.
 3. **Funcionalidad**: `bash scripts/smoke-test.sh` termina con `Smoke test OK`.
