@@ -10,10 +10,7 @@ x-endurecido: &endurecido
 x-app: &app
   <<: *endurecido
   image: ${APP_IMAGEN:-ghcr.io/skuanquis/ventas-api}:${APP_VERSION:-local}
-  build:
-    context: ./app
-    args:
-      VERSION: ${APP_VERSION:-local}
+  pull_policy: never
   read_only: true
   tmpfs:
     - /tmp:size=16m
@@ -58,6 +55,11 @@ services:
   # ==========================
   app1:
     <<: *app
+    pull_policy: missing
+    build:
+      context: ./app
+      args:
+        VERSION: ${APP_VERSION:-local}
     container_name: app1
     hostname: app1
     environment:
@@ -305,7 +307,7 @@ services:
       - --path.rootfs=/host
     pid: host
     volumes:
-      - /:/host:ro,rslave
+      - /:/host:ro
     networks:
       - observabilidad
     deploy:
