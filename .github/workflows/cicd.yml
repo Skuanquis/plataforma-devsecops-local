@@ -1,0 +1,314 @@
+name: CI/CD - Ventas API
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGEN: ghcr.io/skuanquis/ventas-api
+  TRIVY_VERSION: v0.77.0
+
+jobs:
+  version:
+    name: Versión
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.calcular.outputs.version }}
+      release: ${{ steps.calcular.outputs.release }}
+    steps:
+      - name: Clonando proyecto
+        uses: actions/checkout@v7.0.1
+
+      - name: Calcular versión
+        id: calcular
+        run: |
+          BASE="$(node -p "require('./app/package.json').version")"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [ "v$BASE" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::El tag $GITHUB_REF_NAME no coincide con la versión de package.json (v$BASE)"
+              exit 1
+            fi
+            VERSION="$BASE"
+            RELEASE=true
+          else
+            VERSION="$BASE-${GITHUB_SHA::7}"
+            RELEASE=false
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Versión calculada: **$VERSION** (release: $RELEASE)" >> "$GITHUB_STEP_SUMMARY"
+
+  pruebas:
+    name: Lint y pruebas
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Clonando proyecto
+        uses: actions/checkout@v7.0.1
+
+      - name: Configurar Node 22
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Pruebas con cobertura
+        run: npm run test:coverage
+
+      - name: Subir reporte de cobertura
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cobertura
+          path: app/coverage/
+          retention-days: 7
+
+  seguridad:
+    name: Seguridad del código y la configuración
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonando proyecto
+        uses: actions/checkout@v7.0.1
+
+      # --------------------------------------------------------
+      #  Dependencias y secretos (Trivy fs + npm audit)
+      # --------------------------------------------------------
+      - name: Reporte de dependencias y secretos
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: MEDIUM,HIGH,CRITICAL
+          format: table
+          exit-code: '0'
+
+      - name: Bloquear si hay dependencias críticas o secretos expuestos
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+
+      - name: Auditoría de npm
+        working-directory: app
+        run: npm audit --omit=dev --audit-level=critical
+
+      # --------------------------------------------------------
+      #  Configuración (Trivy config + OPA/Conftest)
+      # --------------------------------------------------------
+      - name: Escaneo de configuración con Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          skip-setup-trivy: true
+
+      - name: Políticas OPA sobre el Dockerfile
+        run: |
+          docker run --rm -v "$PWD:/project" -w /project openpolicyagent/conftest:v0.71.1 \
+            test --parser dockerfile --policy policy/dockerfile --namespace main app/Dockerfile
+
+      - name: Políticas OPA sobre docker-compose
+        run: |
+          docker run --rm -v "$PWD:/project" -w /project openpolicyagent/conftest:v0.71.1 \
+            test --policy policy/compose --namespace compose docker-compose.yaml
+
+  imagen:
+    name: Imagen, escaneo y publicación
+    runs-on: ubuntu-latest
+    needs: [version, pruebas, seguridad]
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Clonando proyecto
+        uses: actions/checkout@v7.0.1
+
+      - name: Construir imagen
+        run: |
+          docker build \
+            --build-arg VERSION="$VERSION" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            -t "$IMAGEN:$VERSION" app
+
+      # --------------------------------------------------------
+      #  Escaneo de la imagen (Trivy image)
+      # --------------------------------------------------------
+      - name: Reporte de vulnerabilidades de la imagen
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: ${{ env.IMAGEN }}:${{ env.VERSION }}
+          severity: LOW,MEDIUM,HIGH,CRITICAL
+          format: table
+          output: trivy-imagen.txt
+          exit-code: '0'
+
+      - name: Resumen del escaneo
+        if: always()
+        run: |
+          {
+            echo "## Escaneo de la imagen $IMAGEN:$VERSION"
+            echo '```'
+            cat trivy-imagen.txt 2>/dev/null || echo "Sin reporte"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Reporte SARIF
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: ${{ env.IMAGEN }}:${{ env.VERSION }}
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-imagen.sarif
+          exit-code: '0'
+          skip-setup-trivy: true
+
+      - name: Subir SARIF a GitHub Security
+        if: github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@v4.39.5
+        with:
+          sarif_file: trivy-imagen.sarif
+          category: imagen-ventas-api
+
+      - name: Puerta de seguridad - bloquear vulnerabilidades críticas
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: ${{ env.IMAGEN }}:${{ env.VERSION }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+
+      # --------------------------------------------------------
+      #  SBOM y publicación en GHCR
+      # --------------------------------------------------------
+      - name: Generar SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: ${{ env.IMAGEN }}:${{ env.VERSION }}
+          format: cyclonedx
+          output: sbom-ventas-api.cdx.json
+          skip-setup-trivy: true
+
+      - name: Subir SBOM y reportes
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: seguridad-imagen
+          path: |
+            sbom-ventas-api.cdx.json
+            trivy-imagen.txt
+            trivy-imagen.sarif
+          retention-days: 30
+
+      - name: Iniciar sesión en GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar imagen
+        if: github.event_name != 'pull_request'
+        run: docker push "$IMAGEN:$VERSION"
+
+  release:
+    name: Publicar release
+    runs-on: ubuntu-latest
+    needs: [version, imagen]
+    if: needs.version.outputs.release == 'true'
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar SBOM y reportes
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: seguridad-imagen
+          path: release
+
+      - name: Crear release en GitHub
+        uses: softprops/action-gh-release@v3.0.5
+        with:
+          name: Ventas API ${{ github.ref_name }}
+          body: |
+            Imagen publicada: `ghcr.io/skuanquis/ventas-api:${{ needs.version.outputs.version }}`
+
+            La imagen pasó las pruebas, el escaneo de dependencias y secretos, las políticas OPA
+            y la puerta de Trivy sin vulnerabilidades críticas. Se adjuntan el SBOM en formato
+            CycloneDX y el reporte completo del escaneo.
+
+            Despliegue manual en el entorno local:
+
+            ```bash
+            bash scripts/despliegue.sh ${{ needs.version.outputs.version }}
+            ```
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release/sbom-ventas-api.cdx.json
+            release/trivy-imagen.txt
+
+  despliegue:
+    name: Despliegue en producción local
+    runs-on: [self-hosted, local]
+    needs: [version, release]
+    if: needs.version.outputs.release == 'true'
+    concurrency: produccion-local
+    environment:
+      name: produccion-local
+      url: http://localhost:8080/api/v1/info
+    permissions:
+      contents: read
+      packages: read
+    env:
+      ENV_FILE: /plataforma/.env
+      URL_BALANCEADOR: http://balanceador:8080
+    steps:
+      - name: Clonando proyecto
+        uses: actions/checkout@v7.0.1
+
+      - name: Iniciar sesión en GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Despliegue gradual con verificación y rollback
+        run: bash scripts/despliegue.sh "${{ needs.version.outputs.version }}"
+
+      - name: Cerrar sesión en GHCR
+        if: always()
+        run: docker logout ghcr.io

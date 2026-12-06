@@ -1,0 +1,33 @@
+name: runner
+
+services:
+  runner:
+    image: myoung34/github-runner:2.338.2-ubuntu-noble
+    container_name: runner-local
+    restart: unless-stopped
+    environment:
+      REPO_URL: https://github.com/Skuanquis/plataforma-devsecops-local
+      RUNNER_NAME: runner-local
+      RUNNER_TOKEN: ${RUNNER_TOKEN:?Ejecutar scripts/iniciar-runner.sh}
+      RUNNER_SCOPE: repo
+      LABELS: local
+      RUNNER_WORKDIR: /tmp/runner/work
+      CONFIGURED_ACTIONS_RUNNER_FILES_DIR: /runner/data
+      DISABLE_AUTO_UPDATE: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../.env:/plataforma/.env
+      - runner-data:/runner/data
+    networks:
+      - plataforma_frontal
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+networks:
+  plataforma_frontal:
+    external: true
+
+volumes:
+  runner-data:
