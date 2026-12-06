@@ -69,7 +69,7 @@ flowchart LR
 |---|---|---|---|
 | `app1`, `app2`, `app3` | `ghcr.io/skuanquis/ventas-api` | API de productos y pedidos (Node.js 22 + Express 5) | Solo a través del balanceador |
 | `balanceador` | `nginxinc/nginx-unprivileged:1.30.6-alpine` | Balanceo `least_conn`, reintentos y bloqueo de rutas internas | http://localhost:8080 |
-| `postgres` | `postgres:17.12-alpine` | Base de datos de productos y pedidos | Sin puerto publicado |
+| `postgres` | `postgres:18.7` | Base de datos de productos y pedidos | Sin puerto publicado |
 | `vault` | `hashicorp/vault:2.2.2` | Gestión de secretos (KV v2) | http://localhost:8200 |
 | `vault-init` | `hashicorp/vault:2.2.2` | Carga los secretos, la política y el token de la app | Se ejecuta y termina |
 | `prometheus` | `prom/prometheus:v3.16.0` | Métricas y evaluación de reglas de alerta | http://localhost:9090 |
