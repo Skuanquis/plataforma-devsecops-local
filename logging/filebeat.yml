@@ -2,7 +2,11 @@ filebeat.autodiscover:
   providers:
     - type: docker
       hints.enabled: true
-      hints.default_config.enabled: false
+      hints.default_config:
+        enabled: false
+        type: container
+        paths:
+          - /var/lib/docker/containers/${data.container.id}/*.log
 
 processors:
   - copy_fields:
@@ -30,7 +34,7 @@ processors:
       ignore_missing: true
       ignore_failure: true
   - drop_fields:
-      fields: ["time", "agent", "ecs", "input", "log.offset", "stream", "host"]
+      fields: ["time", "agent", "ecs", "input", "log.offset", "stream", "host", "docker.container.labels"]
       ignore_missing: true
 
 output.elasticsearch:

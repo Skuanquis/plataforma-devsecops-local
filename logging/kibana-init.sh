@@ -21,10 +21,10 @@ curl -fs -X POST "$KIBANA/api/data_views/data_view" \
     }
   }' > /dev/null
 
-curl -fs -X POST "$KIBANA/api/kibana/settings/defaultIndex" \
+curl -fs -X POST "$KIBANA/api/kibana/settings" \
   -H "kbn-xsrf: true" \
   -H "Content-Type: application/json" \
-  -d '{"value": "plataforma-logs", "force": true}' > /dev/null
+  -d '{"changes": {"defaultIndex": "plataforma-logs"}}' > /dev/null
 
 curl -fs -X POST "$KIBANA/api/saved_objects/search/errores-plataforma?overwrite=true" \
   -H "kbn-xsrf: true" \
