@@ -25,8 +25,8 @@ function crearApp({ config, logger, repositorio, metricas = crearMetricas() }) {
         if (res.statusCode >= 400) return 'warn';
         return 'info';
       },
-      customSuccessMessage: (req, res) => `${req.method} ${req.url} ${res.statusCode}`,
-      customErrorMessage: (req, res) => `${req.method} ${req.url} ${res.statusCode}`,
+      customSuccessMessage: (req, res) => `${req.method} ${req.originalUrl} ${res.statusCode}`,
+      customErrorMessage: (req, res) => `${req.method} ${req.originalUrl} ${res.statusCode}`,
       serializers: {
         req: (req) => ({ method: req.method, url: req.url, remoteAddress: req.remoteAddress }),
         res: (res) => ({ statusCode: res.statusCode }),
