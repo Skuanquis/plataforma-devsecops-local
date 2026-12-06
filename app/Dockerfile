@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-FROM node:22.23.5-alpine3.25
+FROM node:14.17.0-alpine3.13
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="ventas-api" \
       org.opencontainers.image.source="https://github.com/Skuanquis/plataforma-devsecops-local" \
@@ -11,8 +11,7 @@ LABEL org.opencontainers.image.title="ventas-api" \
 ENV NODE_ENV=production \
     APP_VERSION=${VERSION} \
     PORT=3000
-RUN apk upgrade --no-cache && \
-    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn-*
 WORKDIR /app
 COPY --from=dependencias /app/node_modules ./node_modules
