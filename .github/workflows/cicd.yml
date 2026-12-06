@@ -296,9 +296,9 @@ jobs:
     permissions:
       contents: read
       packages: read
-    env:
-      ENV_FILE: /plataforma/.env
-      URL_BALANCEADOR: http://balanceador:8080
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Clonando proyecto
         uses: actions/checkout@v7.0.1

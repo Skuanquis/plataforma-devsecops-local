@@ -3,7 +3,7 @@ set -euo pipefail
 
 VERSION="${1:?Uso: despliegue.sh <version>}"
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="${ENV_FILE:-$RAIZ/.env}"
+ENV_FILE="${ENV_FILE:-${PLATAFORMA_ENV_FILE:-$RAIZ/.env}}"
 URL="${URL_BALANCEADOR:-http://localhost:8080}"
 INSTANCIAS=(app1 app2 app3)
 
