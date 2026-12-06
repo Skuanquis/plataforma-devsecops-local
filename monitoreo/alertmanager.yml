@@ -1,0 +1,33 @@
+global:
+  smtp_smarthost: 'mailpit:1025'
+  smtp_from: 'alertas@plataforma.local'
+  smtp_require_tls: false
+
+route:
+  receiver: 'equipo-operaciones'
+  group_by: ['alertname', 'instancia']
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 1h
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: 'guardia'
+      group_wait: 5s
+
+receivers:
+  - name: 'equipo-operaciones'
+    email_configs:
+      - to: 'operaciones@plataforma.local'
+        send_resolved: true
+
+  - name: 'guardia'
+    email_configs:
+      - to: 'guardia@plataforma.local'
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers:
+      - alertname="SinInstanciasDisponibles"
+    target_matchers:
+      - alertname="InstanciaCaida"

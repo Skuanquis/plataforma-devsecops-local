@@ -1,0 +1,92 @@
+groups:
+  - name: ventas-api
+    rules:
+      - alert: InstanciaCaida
+        expr: up{job="ventas-api"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "La instancia {{ $labels.instancia }} no responde"
+          description: "Prometheus no puede leer las métricas de {{ $labels.instancia }} desde hace más de 15 segundos."
+
+      - alert: SinInstanciasDisponibles
+        expr: sum(up{job="ventas-api"}) == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "No hay ninguna instancia de ventas-api disponible"
+          description: "El balanceador no tiene destinos sanos: el servicio está caído para los clientes."
+
+      - alert: TasaDeErroresAlta
+        expr: |
+          sum by (instancia) (rate(http_requests_total{job="ventas-api", codigo=~"5.."}[1m]))
+            /
+          sum by (instancia) (rate(http_requests_total{job="ventas-api"}[1m])) > 0.05
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Errores 5xx en {{ $labels.instancia }}"
+          description: "El {{ $value | humanizePercentage }} de las peticiones de {{ $labels.instancia }} terminan en error 5xx."
+
+      - alert: LatenciaAlta
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="ventas-api", ruta=~"/api/.*"}[1m]))
+          ) > 0.5
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latencia p95 por encima de 500 ms"
+          description: "El percentil 95 de la latencia de la API es {{ $value | humanizeDuration }}."
+
+      - alert: InstanciaReiniciada
+        expr: changes(process_start_time_seconds{job="ventas-api"}[10m]) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "La instancia {{ $labels.instancia }} se reinició"
+          description: "{{ $labels.instancia }} se reinició {{ $value }} veces en los últimos 10 minutos."
+
+      - alert: BalanceadorSinConexiones
+        expr: nginx_up == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "El balanceador no responde"
+          description: "nginx-exporter no puede leer el estado del balanceador."
+
+  - name: host
+    rules:
+      - alert: CpuHostAlta
+        expr: 100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100) > 85
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Uso de CPU del host por encima del 85 %"
+          description: "El host tiene un uso de CPU de {{ $value | printf \"%.1f\" }} %."
+
+      - alert: MemoriaHostAlta
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Uso de memoria del host por encima del 90 %"
+          description: "El host tiene un uso de memoria de {{ $value | printf \"%.1f\" }} %."
+
+      - alert: DiscoHostBajo
+        expr: |
+          (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) * 100 < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queda menos del 10 % de disco en {{ $labels.mountpoint }}"
+          description: "Espacio libre: {{ $value | printf \"%.1f\" }} %."
