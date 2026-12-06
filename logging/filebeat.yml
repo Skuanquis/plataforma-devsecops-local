@@ -1,0 +1,47 @@
+filebeat.autodiscover:
+  providers:
+    - type: docker
+      hints.enabled: true
+      hints.default_config.enabled: false
+
+processors:
+  - copy_fields:
+      fields:
+        - from: container.name
+          to: contenedor
+      fail_on_error: false
+      ignore_missing: true
+  - decode_json_fields:
+      fields: ["message"]
+      target: ""
+      overwrite_keys: true
+      add_error_key: false
+      when:
+        regexp:
+          message: '^\{'
+  - timestamp:
+      field: time
+      layouts:
+        - '2006-01-02T15:04:05.999999999Z07:00'
+        - '2006-01-02T15:04:05Z07:00'
+      test:
+        - '2026-12-06T04:10:00.123Z'
+        - '2026-12-06T04:10:00+00:00'
+      ignore_missing: true
+      ignore_failure: true
+  - drop_fields:
+      fields: ["time", "agent", "ecs", "input", "log.offset", "stream", "host"]
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "plataforma-logs-%{+yyyy.MM.dd}"
+
+setup.ilm.enabled: false
+setup.template.name: "plataforma-logs"
+setup.template.pattern: "plataforma-logs-*"
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
+
+logging.level: warning
