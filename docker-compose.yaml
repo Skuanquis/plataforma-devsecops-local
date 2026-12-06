@@ -1,0 +1,478 @@
+name: plataforma
+
+x-endurecido: &endurecido
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-app: &app
+  <<: *endurecido
+  image: ${APP_IMAGEN:-ghcr.io/skuanquis/ventas-api}:${APP_VERSION:-local}
+  build:
+    context: ./app
+    args:
+      VERSION: ${APP_VERSION:-local}
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m
+  environment: &app-entorno
+    PORT: "3000"
+    LOG_LEVEL: info
+    CAOS_HABILITADO: "true"
+    DB_HOST: postgres
+    DB_NAME: ventas
+    VAULT_ADDR: http://vault:8200
+    VAULT_SECRET_PATH: secret/data/ventas/db
+    OTEL_SERVICE_NAME: ventas-api
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    OTEL_TRACES_EXPORTER: otlp
+    OTEL_METRICS_EXPORTER: none
+    OTEL_LOGS_EXPORTER: none
+  volumes:
+    - vault-token:/vault/token:ro
+  networks:
+    - backend
+    - datos
+    - observabilidad
+  labels:
+    autoheal: "true"
+    co.elastic.logs/enabled: "true"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    vault-init:
+      condition: service_completed_successfully
+  deploy:
+    resources:
+      limits:
+        cpus: "0.50"
+        memory: 256M
+        pids: 100
+
+services:
+
+  # ==========================
+  # APLICACION
+  # ==========================
+  app1:
+    <<: *app
+    container_name: app1
+    hostname: app1
+    environment:
+      <<: *app-entorno
+      INSTANCIA: app1
+
+  app2:
+    <<: *app
+    container_name: app2
+    hostname: app2
+    environment:
+      <<: *app-entorno
+      INSTANCIA: app2
+
+  app3:
+    <<: *app
+    container_name: app3
+    hostname: app3
+    environment:
+      <<: *app-entorno
+      INSTANCIA: app3
+
+  balanceador:
+    <<: *endurecido
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine
+    container_name: balanceador
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./balanceador/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - frontal
+      - backend
+      - observabilidad
+    labels:
+      autoheal: "true"
+      co.elastic.logs/enabled: "true"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/nginx-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      - app1
+      - app2
+      - app3
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 64M
+
+  # ==========================
+  # DATOS Y SECRETOS
+  # ==========================
+  postgres:
+    image: postgres:18.7
+    container_name: postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ventas
+      POSTGRES_USER: ventas_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+    secrets:
+      - db_admin_password
+      - db_app_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    networks:
+      - datos
+    labels:
+      co.elastic.logs/enabled: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ventas_admin -d ventas"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 256M
+
+  vault:
+    image: hashicorp/vault:2.2.2
+    container_name: vault
+    restart: unless-stopped
+    user: vault
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    entrypoint: ["sh", "-c"]
+    command:
+      - exec vault server -dev -dev-listen-address=0.0.0.0:8200 -dev-root-token-id="$$(cat /run/secrets/vault_root_token)"
+    environment:
+      VAULT_ADDR: http://127.0.0.1:8200
+    secrets:
+      - source: vault_root_token
+        mode: 0444
+    ports:
+      - "127.0.0.1:8200:8200"
+    networks:
+      - backend
+      - observabilidad
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  vault-init:
+    image: hashicorp/vault:2.2.2
+    container_name: vault-init
+    user: "0"
+    entrypoint: ["sh", "/scripts/vault-init.sh"]
+    secrets:
+      - vault_root_token
+      - db_app_password
+    volumes:
+      - ./secretos/vault-init.sh:/scripts/vault-init.sh:ro
+      - ./secretos/politicas:/politicas:ro
+      - vault-token:/vault/token
+    networks:
+      - backend
+    depends_on:
+      vault:
+        condition: service_healthy
+
+  # ==========================
+  # METRICAS Y ALERTAS
+  # ==========================
+  prometheus:
+    <<: *endurecido
+    image: prom/prometheus:v3.16.0
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoreo/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoreo/reglas:/etc/prometheus/reglas:ro
+      - prometheus-data:/prometheus
+    networks:
+      - observabilidad
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  alertmanager:
+    <<: *endurecido
+    image: prom/alertmanager:v0.35.1
+    container_name: alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./monitoreo/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    networks:
+      - observabilidad
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  mailpit:
+    <<: *endurecido
+    image: axllent/mailpit:v1.34.1
+    container_name: mailpit
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      - observabilidad
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  grafana:
+    <<: *endurecido
+    image: grafana/grafana:12.4.16
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ventas-api.json
+    secrets:
+      - source: grafana_admin_password
+        mode: 0444
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./monitoreo/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoreo/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks:
+      - observabilidad
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      - prometheus
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  node-exporter:
+    <<: *endurecido
+    image: prom/node-exporter:v1.13.1
+    container_name: node-exporter
+    command:
+      - --path.rootfs=/host
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - observabilidad
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  nginx-exporter:
+    <<: *endurecido
+    image: nginx/nginx-prometheus-exporter:1.5.4
+    container_name: nginx-exporter
+    command:
+      - --nginx.scrape-uri=http://balanceador:8081/stub_status
+    networks:
+      - observabilidad
+    depends_on:
+      - balanceador
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    container_name: autoheal
+    restart: unless-stopped
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: "5"
+      AUTOHEAL_START_PERIOD: "30"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    network_mode: none
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+
+  # ==========================
+  # TRAZAS
+  # ==========================
+  jaeger:
+    <<: *endurecido
+    image: jaegertracing/all-in-one:1.76.0
+    container_name: jaeger
+    command:
+      - --memory.max-traces=20000
+    ports:
+      - "127.0.0.1:16686:16686"
+    networks:
+      - observabilidad
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  # ==========================
+  # LOGS (ELK)
+  # ==========================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    container_name: elasticsearch
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    networks:
+      - observabilidad
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.0
+    container_name: kibana
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      TELEMETRY_OPTIN: "false"
+    ports:
+      - "127.0.0.1:5601:5601"
+    networks:
+      - observabilidad
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:5601/api/status | grep -q '\"level\":\"available\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  kibana-init:
+    image: curlimages/curl:8.23.0
+    container_name: kibana-init
+    entrypoint: ["sh", "/scripts/kibana-init.sh"]
+    volumes:
+      - ./logging/kibana-init.sh:/scripts/kibana-init.sh:ro
+    networks:
+      - observabilidad
+    depends_on:
+      kibana:
+        condition: service_healthy
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.17.0
+    container_name: filebeat
+    restart: unless-stopped
+    user: root
+    command: ["-e", "--strict.perms=false"]
+    volumes:
+      - ./logging/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeat-data:/usr/share/filebeat/data
+    networks:
+      - observabilidad
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+networks:
+  frontal:
+  backend:
+    internal: true
+  datos:
+    internal: true
+  observabilidad:
+
+volumes:
+  pgdata:
+  vault-token:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  esdata:
+  filebeat-data:
+
+secrets:
+  db_admin_password:
+    environment: DB_ADMIN_PASSWORD
+  db_app_password:
+    environment: DB_APP_PASSWORD
+  vault_root_token:
+    environment: VAULT_ROOT_TOKEN
+  grafana_admin_password:
+    environment: GRAFANA_ADMIN_PASSWORD
