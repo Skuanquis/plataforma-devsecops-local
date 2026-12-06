@@ -1,0 +1,35 @@
+{
+  "name": "ventas-api",
+  "version": "1.0.0",
+  "description": "API de productos y pedidos desplegada en la plataforma local de observabilidad y seguridad",
+  "private": true,
+  "main": "src/servidor.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --require ./src/telemetria.js src/servidor.js",
+    "dev": "node --watch src/servidor.js",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@opentelemetry/auto-instrumentations-node": "^0.84.1",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/sdk-node": "^0.302.0",
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "prom-client": "^15.1.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "supertest": "^7.3.2",
+    "vitest": "^5.1.2"
+  }
+}
